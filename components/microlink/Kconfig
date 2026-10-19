@@ -1,0 +1,101 @@
+menu "MicroLink V2 Configuration"
+
+    config ML_ZERO_COPY_WG
+        bool "Enable zero-copy WireGuard receive (high-throughput mode)"
+        default n
+        help
+            Use raw lwIP UDP PCB instead of BSD sockets for WireGuard packet
+            reception on the DISCO UDP socket. This eliminates memory copies
+            and reduces latency by injecting WG packets directly into the
+            WireGuard stack from the lwIP tcpip_thread.
+
+            When enabled:
+            - WireGuard packets: zero-copy direct injection (no malloc, no memcpy)
+            - DISCO packets: lock-free SPSC ring buffer to wg_mgr task
+            - STUN packets: still handled via BSD socket + queue
+
+            Enable this for high-throughput applications like video streaming
+            (30fps+). For typical IoT/sensor applications (heartbeats, commands),
+            the default BSD socket mode is simpler and sufficient.
+
+            Zero-copy mode contributed by dj-oyu (https://github.com/dj-oyu/microlink)
+
+    config ML_MAX_PEERS
+        int "Maximum simultaneous WireGuard peers"
+        default 32
+        range 1 64
+        help
+            Maximum number of peers loaded from the control map. This also
+            sets the WireGuard table capacity. Allow enough slots for the
+            entire visible peer list, including offline nodes, or later
+            nodes in the map cannot establish sessions with this router.
+            Each slot uses peer metadata and WireGuard cryptographic state.
+
+    config ML_PRIORITY_PEER_IP
+        string "Priority peer VPN IP"
+        default ""
+        help
+            Tailscale VPN IP of the priority peer (e.g., "100.81.222.123").
+            This peer is guaranteed a WireGuard slot even when the peer table
+            is full — the least-recently-used non-priority peer is evicted to
+            make room.
+
+            On large tailnets where the NVS cache fills the peer table at boot
+            before the priority peer arrives from MapResponse, this ensures
+            the peer you care about always gets a slot.
+
+            Can also be set at runtime via the HTTP config server web UI.
+            Leave empty to disable (all peers treated equally).
+
+    config ML_NVS_MAX_PEERS
+        int "Maximum cached peers in NVS"
+        default 64
+        range 16 1024
+        help
+            Maximum number of peers stored in the NVS flash cache. Peers are
+            persisted across reboots so DISCO probing can start immediately
+            before control plane registration completes.
+
+            Storage is a single packed blob: each peer uses 92 bytes.
+            When the cache is full, the least-recently-used peer is evicted.
+
+            Examples:
+            - 16:   ~1.5KB NVS blob (small IoT deployments)
+            - 64:   ~5.9KB NVS blob (default, most tailnets)
+            - 256:  ~23.6KB NVS blob (large tailnets)
+            - 1024: ~94.2KB NVS blob (enterprise, requires large NVS partition)
+
+            The blob is PSRAM-backed in memory. Ensure your NVS partition is
+            large enough for the configured value.
+
+    config ML_H2_BUFFER_SIZE_KB
+        int "HTTP/2 receive buffer size (KB)"
+        default 512
+        range 64 2048
+        help
+            Size of the PSRAM-allocated buffer for receiving HTTP/2 frames
+            from the Tailscale control plane (MapResponse).
+
+            The initial MapResponse contains all peers in your tailnet.
+            Each peer is roughly 1-2KB of JSON. After the initial response,
+            delta updates (PeersChanged/PeersRemoved) are much smaller.
+
+            - 64:   ~30 peers (small tailnets)
+            - 512:  ~300 peers (default, most deployments)
+            - 1024: ~600 peers (large enterprise tailnets)
+            - 2048: ~1200 peers (very large tailnets, requires 8MB PSRAM)
+
+    config ML_JSON_BUFFER_SIZE_KB
+        int "JSON parse buffer size (KB)"
+        default 512
+        range 64 2048
+        help
+            Size of the PSRAM-allocated buffer for parsing JSON MapResponse
+            data. cJSON builds an in-memory DOM tree that uses 2-3x the
+            raw JSON size, so this should be at least as large as the
+            HTTP/2 buffer.
+
+            Match this to ML_H2_BUFFER_SIZE_KB unless you have a reason
+            to set them differently.
+
+endmenu
